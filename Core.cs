@@ -301,7 +301,7 @@ public partial class ExileMapsCore : BaseSettingsPlugin<ExileMapsSettings>
         }
 
         DrawExileMapsButton();
-        DrawRitualOverlayButtons();
+        DrawRiteWindow();
 
         if (atlasCamera is { Busy: true }) return;
         DrawSearch();

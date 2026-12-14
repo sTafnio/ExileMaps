@@ -17,17 +17,21 @@ public partial class ExileMapsCore
     private const int RiteSlots = 5;
     private const double RiteReachBudgetMs = 40;
 
+    private bool riteWindowActive;
+    private int riteWindowTick;
     private bool riteTableActive;
-    private int riteTableTick;
+    private string riteStatus;
+    private string riteStatusTip;
     private int riteTableSeed;
     private int riteTableDepth;
     private int riteTableLimit;
     private int riteTargetsVersion;
     private int[] riteTaken = [];
+    private List<Vector2i> riteTakenMaps = new();
     private bool[,] riteReach = new bool[0, RiteSlots];
     private bool riteReachCut;
     private (int seed, int depth, Vector2i tip, int limit, bool unlocked, int valid, int starts, int mapVer) riteReachKey;
-    private readonly HashSet<(int step, int slot)> riteRouteCells = new();
+    private readonly Dictionary<(int step, int slot), Vector2i> riteRouteMaps = new();
 
     private static readonly Dictionary<int, int> NoRiteTargets = new();
 
@@ -76,18 +80,28 @@ public partial class ExileMapsCore
         if (riteTableDepth == 0 && Settings.Features.RitualPlanner) ritualStartSearchPending = true;
     }
 
-    private const string RiteNoWeightsNote =
-        "No foretelling weights set: enable NinjaPricer and press Auto-assign from prices, or set weights under Ritual foretellings";
+    // How routes are ranked: by the foretelling weights when any reward in the grid has one, else by price.
+    private enum RiteRank { None, Weight, Price }
+    private RiteRank riteRank;
 
-    // Whether any reward in the current grid (steps 1 .. limit - 1) has a nonzero foretelling weight.
-    private bool RiteGridHasWeights()
+    private const string RiteNoRankNote = "No prices or weights: enable NinjaPricer or set weights";
+
+    private RiteRank RiteRankNow()
     {
+        bool priced = false;
         int limit = RitualMaxLine();
         for (int step = 1; step < limit; step++)
             for (int slot = 0; slot < (step == 1 ? RiteSlots : RiteSlots - 1); slot++)
-                if (MathF.Abs(ForetellWeightOf(ForetellRoll(step, slot))) >= 0.05f) return true;
-        return false;
+            {
+                var mods = ForetellRoll(step, slot);
+                if (MathF.Abs(ForetellWeightOf(mods)) >= 0.05f) return RiteRank.Weight;
+                priced |= ForetellValueOf(mods) > 0f;
+            }
+        return priced ? RiteRank.Price : RiteRank.None;
     }
+
+    private float RiteScore(List<RitualModDef> mods) =>
+        riteRank == RiteRank.Price ? ForetellValueOf(mods) : ForetellWeightOf(mods);
 
     private bool RiteCellReached(int step, int slot) =>
         step >= 0 && step < riteReach.GetLength(0) && slot >= 0 && slot < RiteSlots && riteReach[step, slot];
@@ -107,8 +121,6 @@ public partial class ExileMapsCore
     {
         RiteTargets(seed);
         if (!Settings.Features.RitualRewardTable) return;
-        if (foretellPricesStale) { RefreshForetellPrices(out foretellPriceNote); foretellPricesStale = false; }
-
         int limit = RitualMaxLine();
         RitualValidNow();
 
@@ -122,6 +134,7 @@ public partial class ExileMapsCore
             walk.Add(selected[k]);
         }
         riteTaken = taken;
+        riteTakenMaps = new List<Vector2i>(selected);
 
         var key = (seed, depth, depth > 0 ? selected[^1] : default, limit, Settings.Features.RitualPlanUnlockedOnly,
             ritualValidHash, options.Count, mapCacheVersion);
@@ -152,13 +165,12 @@ public partial class ExileMapsCore
         riteTableDepth = depth;
         riteTableLimit = limit;
         riteTableActive = true;
-        riteTableTick = TickCount;
     }
 
-    // Laid out in the last frames and the game's selection still open: the table's state is current.
-    private bool RiteTableLive()
+    // Laid out in the last frames and the game's selection still open: the window's state is current.
+    private bool RiteWindowLive()
     {
-        if (!riteTableActive || TickCount - riteTableTick > 2) return false;
+        if (!riteWindowActive || TickCount - riteWindowTick > 2) return false;
         try { return RiteReads.SelectionActive(GameController.Memory, AtlasPanel?.Address ?? 0); }
         catch { return false; }
     }
@@ -185,69 +197,60 @@ public partial class ExileMapsCore
 
     private void DrawRiteTable()
     {
-        if (!RiteTableLive()) return;
+        if (!RiteWindowLive() || !riteTableActive) return;
         int limit = riteTableLimit, depth = riteTableDepth;
         if (limit < 2) return;
         var targets = RiteTargets(riteTableSeed);
 
+        const float pad = 3f;
+        float lineH = ImGui.GetTextLineHeight();
         int steps = limit - 1;
-        var cells = new List<RitualModDef>[limit, RiteSlots];
-        float textW = ImGui.CalcTextSize("Others: +1 Wildwood pack").X;
-        int maxLines = 1;
+        var cells = new RiteCell[limit, RiteSlots];
+        var colW = new float[RiteSlots];
+        for (int slot = 0; slot < RiteSlots; slot++) colW[slot] = ImGui.CalcTextSize($"Slot {slot + 1}").X;
+        float maxValue = 0f;
         for (int step = 1; step <= steps; step++)
             for (int slot = 0; slot < RiteSlots; slot++)
             {
                 if (slot == RiteSlots - 1 && step != 1) continue;
-                var mods = ForetellRoll(step, slot);
-                cells[step, slot] = mods;
-                foreach (var m in mods) textW = MathF.Max(textW, ImGui.CalcTextSize(RiteShortName(m)).X);
-                maxLines = Math.Max(maxLines, mods.Count + 1);
+                var cell = RiteCellAt(step, slot);
+                cells[step, slot] = cell;
+                maxValue = MathF.Max(maxValue, cell.Value);
+                foreach (var line in cell.Lines) colW[slot] = MathF.Max(colW[slot], ImGui.CalcTextSize(line.text).X);
             }
 
-        const float pad = 4f;
-        float lineH = ImGui.GetTextLineHeight();
-        var cellSize = new Vector2(textW + pad * 2f, maxLines * lineH + pad * 2f);
-
-        ImGui.TextUnformatted($"Rite rewards   line {depth}/{limit}");
-        Controls.Tip("A reward belongs to a step and a slot: the slot is the map's place among the previous map's\n" +
-                     "connections sorted by x, then y. Click a cell to make it its step's target, click again to clear.");
-        if (!RiteGridHasWeights()) ImGui.TextColored(EColor.ToVector4(RitualTargetColor), RiteNoWeightsNote);
-
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(2f, 1f));
         var flags = ImGuiTableFlags.Borders | ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.NoHostExtendX;
         if (ImGui.BeginTable("##rite_grid", RiteSlots + 1, flags))
         {
-            ImGui.TableSetupColumn("Step", ImGuiTableColumnFlags.WidthFixed, ImGui.CalcTextSize("Step 8").X);
+            ImGui.TableSetupColumn("Step", ImGuiTableColumnFlags.WidthFixed, ImGui.CalcTextSize("Step").X);
             for (int slot = 0; slot < RiteSlots; slot++)
-                ImGui.TableSetupColumn($"Slot {slot + 1}", ImGuiTableColumnFlags.WidthFixed, cellSize.X);
+                ImGui.TableSetupColumn($"Slot {slot + 1}", ImGuiTableColumnFlags.WidthFixed, colW[slot] + pad * 2f);
             ImGui.TableHeadersRow();
 
             for (int step = 1; step <= steps; step++)
             {
+                int rowLines = 1;
+                for (int slot = 0; slot < RiteSlots; slot++)
+                    if (cells[step, slot] is { } c) rowLines = Math.Max(rowLines, c.Lines.Count);
+                float rowH = rowLines * lineH + pad * 2f;
+
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn();
-                if (step < depth) ImGui.TextDisabled($"Step {step}");
-                else ImGui.TextUnformatted($"Step {step}");
+                if (step < depth) ImGui.TextDisabled(step.ToString());
+                else ImGui.TextUnformatted(step.ToString());
 
                 for (int slot = 0; slot < RiteSlots; slot++)
                 {
                     ImGui.TableNextColumn();
-                    if (cells[step, slot] == null) continue;
+                    if (cells[step, slot] is not { } c) continue;
                     bool isTarget = targets.TryGetValue(step, out int t) && t == slot;
-                    DrawRiteCell(step, slot, cells[step, slot], cellSize, isTarget);
+                    DrawRiteCell(step, slot, c, new Vector2(colW[slot] + pad * 2f, rowH), pad, isTarget, maxValue);
                 }
             }
             ImGui.EndTable();
         }
-
-        float routeValue = 0f, routeWeight = 0f;
-        foreach (var (step, slot) in riteRouteCells)
-            if (step < limit && slot < RiteSlots && cells[step, slot] is { } mods)
-            {
-                routeValue += ForetellValueOf(mods);
-                routeWeight += ForetellWeightOf(mods);
-            }
-        if (riteRouteCells.Count > 0)
-            ImGui.TextUnformatted($"Route (framed): {routeValue:0.##} {foretellPriceUnit}   weight {routeWeight:0.#}");
+        ImGui.PopStyleVar();
 
         int live = targets.Count(p => p.Key >= depth && p.Key < limit);
         if (targets.Count > 0)
@@ -259,69 +262,85 @@ public partial class ExileMapsCore
         foreach (var (step, slot) in targets)
             if (step < depth && step < riteTaken.Length && riteTaken[step] != slot)
                 ImGui.TextDisabled($"step {step} was taken in slot {riteTaken[step] + 1}, not the target slot {slot + 1}");
-        if (!string.IsNullOrEmpty(ritualPlanNote)) ImGui.TextColored(EColor.ToVector4(RitualTargetColor), ritualPlanNote);
         if (riteReachCut) ImGui.TextDisabled($"reach check stopped at its {RiteReachBudgetMs:0} ms budget: nothing dimmed");
         if (!Settings.Features.RitualPlanner && targets.Count > 0) ImGui.TextDisabled("turn on the Route planner to plan through the targets");
     }
 
+    private sealed class RiteCell
+    {
+        public List<RitualModDef> Mods;
+        public float Value;
+        public float Weight;
+        public bool Picked;
+        public bool Taken;
+        public bool Dim;
+        public bool Route;
+        public readonly List<(string text, SColor color)> Lines = new();
+    }
+
     private static readonly SColor RitualTargetColor = SColor.FromArgb(255, 255, 152, 105);
     private static readonly SColor RiteRouteFrame = SColor.FromArgb(255, 255, 220, 90);
+    private static readonly SColor RiteSubText = SColor.FromArgb(255, 170, 170, 170);
 
-    private void DrawRiteCell(int step, int slot, List<RitualModDef> mods, Vector2 size, bool isTarget)
+    // A cell's rewards, value, and the map on it (the one taken there, or the route's), as text lines.
+    private RiteCell RiteCellAt(int step, int slot)
     {
-        const float pad = 4f;
+        var mods = ForetellRoll(step, slot);
+        var c = new RiteCell { Mods = mods, Value = ForetellValueOf(mods), Weight = ForetellWeightOf(mods) };
+        c.Picked = step < riteTableDepth;
+        c.Taken = c.Picked && step < riteTaken.Length && riteTaken[step] == slot;
+        c.Dim = c.Picked ? !c.Taken : !riteReachCut && !RiteCellReached(step, slot);
+        c.Route = riteRouteMaps.TryGetValue((step, slot), out var routeMap);
+
+        float alpha = c.Dim ? 0.35f : 1f;
+        foreach (var m in mods) c.Lines.Add((RiteShortName(m), EColor.Fade(ForetellColor(m), alpha)));
+        if (c.Value > 0f) c.Lines.Add(($"{c.Value:0.##} {foretellPriceUnit}", EColor.Fade(RiteSubText, alpha)));
+        if (c.Taken && step < riteTakenMaps.Count) c.Lines.Add(($"{NodeNameAt(riteTakenMaps[step])} (taken)", SColor.White));
+        else if (c.Route) c.Lines.Add((NodeNameAt(routeMap), EColor.Fade(RiteRouteFrame, 0.8f)));
+        return c;
+    }
+
+    private void DrawRiteCell(int step, int slot, RiteCell c, Vector2 size, float pad, bool isTarget, float maxValue)
+    {
         var dl = ImGui.GetWindowDrawList();
         var min = ImGui.GetCursorScreenPos();
         var max = min + size;
 
-        bool picked = step < riteTableDepth;
-        bool takenHere = picked && step < riteTaken.Length && riteTaken[step] == slot;
-        bool dim = picked ? !takenHere : !riteReachCut && !RiteCellReached(step, slot);
-
         ImGui.InvisibleButton($"##rite_cell_{step}_{slot}", size);
         bool hovered = ImGui.IsItemHovered();
-        if (!picked && ImGui.IsItemClicked(ImGuiMouseButton.Left)) ToggleRiteTarget(step, slot);
+        if (!c.Picked && ImGui.IsItemClicked(ImGuiMouseButton.Left)) ToggleRiteTarget(step, slot);
 
-        float weight = ForetellWeightOf(mods);
-        SColor bg = MathF.Abs(weight) < 0.5f
+        // Ranked by price, the ramp follows the cell's share of the grid's best value.
+        float ramp = riteRank == RiteRank.Price && maxValue > 0f ? c.Value / maxValue * maxForetellWeight : c.Weight;
+        SColor bg = MathF.Abs(ramp) < 0.5f
             ? SColor.FromArgb(70, 70, 70, 70)
-            : EColor.Fade(WeightRampColor(weight, minForetellWeight, maxForetellWeight), 0.35f);
-        if (dim) bg = SColor.FromArgb(50, 25, 25, 25);
-        if (takenHere) bg = SColor.FromArgb(130, 80, 130, 80);
+            : EColor.Fade(WeightRampColor(ramp, minForetellWeight, maxForetellWeight), 0.35f);
+        if (c.Dim) bg = SColor.FromArgb(50, 25, 25, 25);
+        if (c.Taken) bg = SColor.FromArgb(130, 80, 130, 80);
         if (isTarget) bg = EColor.Fade(RitualTargetColor, 0.45f);
         dl.AddRectFilled(min, max, EColor.U32(bg), 3f);
         if (isTarget) dl.AddRect(min, max, EColor.U32(RitualTargetColor), 3f, 2f, ImDrawFlags.None);
-        if (riteRouteCells.Contains((step, slot)))
-            dl.AddRect(min + new Vector2(2f, 2f), max - new Vector2(2f, 2f), EColor.U32(RiteRouteFrame), 3f, 2f, ImDrawFlags.None);
-        if (hovered && !picked) dl.AddRect(min, max, EColor.U32(SColor.FromArgb(160, 255, 255, 255)), 3f, 1f, ImDrawFlags.None);
+        if (c.Route) dl.AddRect(min + new Vector2(1f, 1f), max - new Vector2(1f, 1f), EColor.U32(RiteRouteFrame), 3f, 2f, ImDrawFlags.None);
+        if (hovered && !c.Picked) dl.AddRect(min, max, EColor.U32(SColor.FromArgb(160, 255, 255, 255)), 3f, 1f, ImDrawFlags.None);
 
         float lineH = ImGui.GetTextLineHeight();
         var at = min + new Vector2(pad, pad);
-        float alpha = dim ? 0.35f : 1f;
-        foreach (var m in mods)
+        foreach (var (text, color) in c.Lines)
         {
-            dl.AddText(at, EColor.U32(EColor.Fade(ForetellColor(m), alpha)), RiteShortName(m));
+            dl.AddText(at, EColor.U32(color), text);
             at.Y += lineH;
-        }
-        double value = ForetellValueOf(mods);
-        var sub = EColor.Fade(SColor.FromArgb(255, 180, 180, 180), alpha);
-        if (value > 0) dl.AddText(at, EColor.U32(sub), $"{value:0.##} {foretellPriceUnit}");
-        if (takenHere)
-        {
-            var tw = ImGui.CalcTextSize("taken").X;
-            dl.AddText(new Vector2(max.X - tw - pad, max.Y - lineH - pad), EColor.U32(SColor.White), "taken");
         }
 
         if (hovered)
         {
-            var tip = string.Join("\n", mods.Select(ForetellText));
-            tip += $"\nstep {step}, slot {slot + 1}   weight {weight:0.#}";
-            if (value > 0) tip += $"   {value:0.##} {foretellPriceUnit}";
-            if (takenHere) tip += "\ntaken";
-            else if (picked) tip += "\nthis step is already picked";
+            var tip = string.Join("\n", c.Mods.Select(ForetellText));
+            tip += $"\nstep {step}, slot {slot + 1}   weight {c.Weight:0.#}";
+            if (c.Value > 0f) tip += $"   {c.Value:0.##} {foretellPriceUnit}";
+            if (c.Taken) tip += "\ntaken";
+            else if (c.Picked) tip += "\nthis step is already picked";
             else
             {
-                if (dim) tip += "\nno whole line reaches this cell";
+                if (c.Dim) tip += "\nno whole line reaches this cell";
                 tip += isTarget ? "\nclick to clear the target" : "\nclick to make it this step's target";
             }
             ImGui.SetTooltip(tip);

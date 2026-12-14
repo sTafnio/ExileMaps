@@ -1904,12 +1904,30 @@ public partial class ExileMapsCore
     }
 
     private Func<BaseItemType, double> ninjaPrice;
+    private bool ninjaBridgeFailLogged;
+    private int foretellPricesVersion;
+    private long foretellPricesTriedAt;
+    private const long ForetellPriceRetryMs = 5000;
+
+    // NinjaPricer may register its bridge after ExileMaps starts: while no price is known, try again every few seconds.
+    private void RetryForetellPrices()
+    {
+        long now = Environment.TickCount64;
+        if (!foretellPricesStale && (foretellPrices.Count > 0 || now - foretellPricesTriedAt < ForetellPriceRetryMs)) return;
+        foretellPricesStale = false;
+        foretellPricesTriedAt = now;
+        if (NinjaBridge() != null) RefreshForetellPrices(out foretellPriceNote);
+    }
 
     private Func<BaseItemType, double> NinjaBridge()
     {
         if (ninjaPrice != null) return ninjaPrice;
         try { ninjaPrice = GameController.PluginBridge.GetMethod<Func<BaseItemType, double>>("NinjaPrice.GetBaseItemTypeValue"); }
-        catch (Exception e) { LogError($"NinjaPricer bridge lookup failed: {e.Message}"); }
+        catch (Exception e)
+        {
+            if (!ninjaBridgeFailLogged) LogError($"NinjaPricer bridge lookup failed: {e.Message}");
+            ninjaBridgeFailLogged = true;
+        }
         return ninjaPrice;
     }
 
@@ -1936,6 +1954,7 @@ public partial class ExileMapsCore
     {
         note = null;
         foretellPrices.Clear();
+        foretellPricesVersion++;
         try
         {
             var rows = ritualMods;
@@ -2436,20 +2455,15 @@ public partial class ExileMapsCore
     private string ritualStartSearchNote;
     private string ritualPlanActionNote;
     private string ritualPlanNote;
-    private bool ritualUiActive;
-    private Vector2 ritualUiPos;
-    private Vector2 ritualPanelSize;
-    private bool ritualPanelDragging;
-    private Vector2 ritualPanelGrab;
-    private static readonly System.Drawing.Color RitualPanelBg = System.Drawing.Color.FromArgb(228, 0, 0, 0);
     private bool ritualUiAtStart;
     private List<Vector2i> ritualShownPlan = new();
     private const float RitualHoverSlack = 0.6f;
     public List<Vector2i> RitualPlanCoords => ritualPlan;
     private (int seed, int depth, Vector2i tip, int wver, int steps, bool dataOk, bool unlocked, int rver) ritualPlanKey;
 
-    // Changes with the targets, the atlas stats and the game's list of maps to pick, so cached plans are redone.
-    private int RiteVersion => HashCode.Combine(riteTargetsVersion, riteStatsHash, ritualValidHash, Settings.Features.RitualRewardTable);
+    // Changes with the targets, the atlas stats, the game's list of maps to pick and the ranking, so cached plans are redone.
+    private int RiteVersion => HashCode.Combine(riteTargetsVersion, riteStatsHash, ritualValidHash, Settings.Features.RitualRewardTable,
+        riteRank, foretellPricesVersion);
 
     private List<Vector2i> RitualCandidatesMemo(Vector2i tip, List<Vector2i> selected)
     {
@@ -2531,7 +2545,7 @@ public partial class ExileMapsCore
             float rest = RitualBestPath(depth + 1, candidates[i], selected, steps - 1, scratch, false, s);
             selected.RemoveAt(selected.Count - 1);
             if (float.IsNegativeInfinity(rest)) continue;
-            float here = ForetellWeightOf(ForetellRoll(depth, i));
+            float here = RiteScore(ForetellRoll(depth, i));
             if (here + rest > best)
             {
                 best = here + rest;
@@ -2728,8 +2742,9 @@ public partial class ExileMapsCore
 
     private void DrawRitualBody()
     {
-        if (RiteTableLive())
+        if (RiteWindowLive())
         {
+            DrawRiteStatus();
             DrawRiteTable();
             ImGui.Separator();
         }
@@ -2769,7 +2784,7 @@ public partial class ExileMapsCore
                 },
             },
             new() {
-                Header = "Weight", Width = 70f, SortKey = r => r.Weight,
+                Header = "Score", Width = 70f, SortKey = r => r.Weight,
                 Draw = (r, _) => { ImGui.AlignTextToFramePadding(); ImGui.TextUnformatted($"{r.Weight:0.#}"); },
             },
             new() {
@@ -2805,50 +2820,42 @@ public partial class ExileMapsCore
         return p;
     }
 
-    private void HandleRitualPanelDrag()
+    // The Rite window: action buttons, one status line and the reward table; moved by its title bar, collapsible,
+    // position and collapsed state kept in settings.
+    public void DrawRiteWindow()
     {
-        var io = ImGui.GetIO();
-        var pos = RitualPanelPos();
-        if (!ritualPanelDragging)
-        {
-            if (io.WantCaptureMouse) return;
-            if (!io.KeyShift || !ImGui.IsMouseClicked(ImGuiMouseButton.Left)) return;
-            var rect = new RectangleF(pos.X, pos.Y, ritualPanelSize.X, ritualPanelSize.Y);
-            if (!rect.Contains(io.MousePos.X, io.MousePos.Y)) return;
-            ritualPanelDragging = true;
-            ritualPanelGrab = io.MousePos - pos;
-        }
-        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) { ritualPanelDragging = false; return; }
-
-        var next = io.MousePos - ritualPanelGrab;
-        var vp = ImGui.GetMainViewport();
-        next.X = Math.Clamp(next.X, vp.Pos.X, vp.Pos.X + Math.Max(0f, vp.Size.X - ritualPanelSize.X));
-        next.Y = Math.Clamp(next.Y, vp.Pos.Y, vp.Pos.Y + Math.Max(0f, vp.Size.Y - ritualPanelSize.Y));
-        Settings.Features.RitualPanelPos = next;
-    }
-
-    public void DrawRitualOverlayButtons()
-    {
-        if (!ritualUiActive) ritualPanelDragging = false;
-        bool table = RiteTableLive();
-        if (!ritualUiActive && !table) return;
+        if (!RiteWindowLive()) return;
         try
         {
-            if (ritualUiActive) HandleRitualPanelDrag();
-
-            ImGui.SetNextWindowPos(ritualUiActive ? ritualUiPos : RitualPanelPos(), ImGuiCond.Always);
-            var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove
-                      | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar
+            var f = Settings.Features;
+            ImGui.SetNextWindowPos(RitualPanelPos(), ImGuiCond.Appearing);
+            ImGui.SetNextWindowCollapsed(f.RitualPanelCollapsed, ImGuiCond.Appearing);
+            var flags = ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar
                       | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing;
 
-            if (ImGui.Begin("##rite_actions", flags))
+            bool open = ImGui.Begin("Rite##exilemaps_rite", flags);
+            f.RitualPanelCollapsed = ImGui.IsWindowCollapsed();
+            f.RitualPanelPos = ImGui.GetWindowPos();
+            if (open)
             {
-                if (ritualUiActive) DrawRitualActionButtons();
-                if (table) DrawRiteTable();
+                if (f.RitualPlanner) DrawRitualActionButtons();
+                DrawRiteStatus();
+                if (riteTableActive) DrawRiteTable();
             }
             ImGui.End();
         }
-        catch (Exception e) { LogError($"DrawRitualOverlayButtons failed: {e.Message}"); }
+        catch (Exception e) { LogError($"DrawRiteWindow failed: {e.Message}"); }
+    }
+
+    private void DrawRiteStatus()
+    {
+        if (!string.IsNullOrEmpty(riteStatus))
+        {
+            ImGui.TextUnformatted(riteStatus);
+            Controls.Tip(riteStatusTip);
+        }
+        if (!string.IsNullOrEmpty(ritualPlanActionNote))
+            ImGui.TextDisabled(ritualPlanActionNote);
     }
 
     private void DrawRitualActionButtons()
@@ -2869,9 +2876,6 @@ public partial class ExileMapsCore
         ImGui.SameLine();
         if (ImGui.Button("Tour whole Rite")) ritualPlanActionNote = RitualPlanToTour();
         ImGui.EndDisabled();
-
-        if (!string.IsNullOrEmpty(ritualPlanActionNote))
-            ImGui.TextDisabled(ritualPlanActionNote);
     }
 
     public string RitualPlanToWaypoint()
@@ -2915,9 +2919,11 @@ public partial class ExileMapsCore
     {
         ritualPlanSteps.Clear();
         ritualPaneled.Clear();
-        ritualUiActive = false;
+        riteWindowActive = false;
         riteTableActive = false;
-        riteRouteCells.Clear();
+        riteRouteMaps.Clear();
+        riteStatus = null;
+        riteStatusTip = null;
         if (!Settings.Features.ShowRitualForetellings) return;
         try
         {
@@ -2925,17 +2931,21 @@ public partial class ExileMapsCore
             if (ritualMods == null || ritualMods.Count == 0) return;
 
             if (!selecting) return;
+            riteWindowActive = true;
+            riteWindowTick = TickCount;
+
+            RetryForetellPrices();
+            riteRank = RiteRankNow();
 
             var selected = RitualSelected();
             bool atStart = selected.Count == 0;
             var tip = atStart ? default : selected[selected.Count - 1];
+            ritualUiAtStart = atStart;
 
             var options = atStart ? RitualValidTargets() : RitualCandidates(tip, selected);
             RefreshRiteTable(seed, depth, selected, options);
-            if (options.Count == 0) return;
+            if (options.Count == 0) { riteStatus = "No map to pick"; return; }
 
-            var tint = ButtonKindColor(RitualKind);
-            var sub = System.Drawing.Color.FromArgb(180, 180, 180, 180);
             var mouse = ImGui.GetMousePos();
             var screen = GameController.Window.GetWindowRectangleTimeCache.Size;
 
@@ -2974,31 +2984,21 @@ public partial class ExileMapsCore
             }
 
             if (!Settings.Features.RitualPlanner) { FlushHover(); return; }
-            if (foretellPricesStale) { RefreshForetellPrices(out foretellPriceNote); foretellPricesStale = false; }
 
-            // Without weights every route scores 0 and the "best" one is arbitrary: plan only through targets.
-            bool noWeights = !RiteGridHasWeights();
+            // Without weights or prices every route scores 0 and a "best" one would be arbitrary: plan only through targets.
             bool targetsAhead = RiteTargetMap().Keys.Any(k => k >= Math.Max(1, depth));
-            if (noWeights && !targetsAhead)
+            if (riteRank == RiteRank.None && !targetsAhead)
             {
                 ritualStartSearchPending = false;
                 ritualShownPlan = new List<Vector2i>();
-                var info = new List<(string, System.Drawing.Color)>
-                {
-                    (atStart ? "Rite not started" : $"Rite   (line {depth}/{RitualMaxLine()})", tint),
-                    (RiteNoWeightsNote, sub),
-                };
-                var (iw, ih, il) = MeasurePanel(info, 6f);
-                var ipos = RitualPanelPos();
-                RegisterPanel(ipos, iw, ih, 6f, il, info, RitualPanelBg);
-                ritualPanelSize = new Vector2(iw, ih);
-                ritualUiActive = true; ritualUiAtStart = false;
-                ritualUiPos = new Vector2(ipos.X, ipos.Y + ih + 4f);
+                riteStatus = RiteNoRankNote;
                 FlushHover();
                 return;
             }
+            string prefix = riteRank == RiteRank.None ? "Target-only: " : "";
 
             List<Vector2i> plan;
+            string lead;
             if (atStart)
             {
                 if (ritualStartSearchPending)
@@ -3007,25 +3007,16 @@ public partial class ExileMapsCore
                     ritualStartSearchPending = false;
                 }
 
-                if (hovered.HasValue) plan = RitualPlanFromStart(seed, hovered.Value);
+                lead = "Best start";
+                if (hovered.HasValue) { plan = RitualPlanFromStart(seed, hovered.Value); lead = "From"; }
                 else if (ritualBestStartKey.Equals((seed, weightsRecalcVersion, RitualStartSteps(), foretellRollOk, Settings.Features.RitualPlanUnlockedOnly, RiteVersion)))
                     plan = ritualBestStartPlan;
                 else plan = null;
 
                 if (plan == null || plan.Count == 0)
                 {
-                    var hint = new List<(string, System.Drawing.Color)>
-                    {
-                        ("Rite not started", tint),
-                        ("hover any glowing map to plan from it, or use Find best start", sub),
-                    };
-                    if (!string.IsNullOrEmpty(ritualPlanNote)) hint.Add((ritualPlanNote, tint));
-                    var (hw2, hh2, hl2) = MeasurePanel(hint, 6f);
-                    var hpos = RitualPanelPos();
-                    RegisterPanel(hpos, hw2, hh2, 6f, hl2, hint, RitualPanelBg);
-                    ritualPanelSize = new Vector2(hw2, hh2);
-                    ritualUiActive = true; ritualUiAtStart = true;
-                    ritualUiPos = new Vector2(hpos.X, hpos.Y + hh2 + 4f);
+                    riteStatus = prefix + (ritualPlanNote ?? "Hover a start to plan from it, or press Find best start");
+                    riteStatusTip = ritualStartSearchNote;
                     FlushHover();
                     return;
                 }
@@ -3034,40 +3025,22 @@ public partial class ExileMapsCore
             {
                 RefreshRitualPlan(seed, depth, tip, selected);
                 plan = ritualPlan;
+                lead = "Next";
+                if (plan == null || plan.Count == 0)
+                {
+                    riteStatus = prefix + (ritualPlanNote ?? "No route ahead");
+                    FlushHover();
+                    return;
+                }
             }
 
-            if (plan == null || plan.Count == 0) return;
             ritualShownPlan = plan;
             for (int i = 0; i < plan.Count; i++) ritualPlanSteps[plan[i]] = i;
 
-            int cap = RitualMaxLine();
-            string head = atStart
-                ? (hovered.HasValue ? $"Rite plan from {PlanLabel(plan[0])}" : $"Best start: {PlanLabel(plan[0])}   {ritualStartSearchNote}")
-                : $"Rite plan   {plan.Count} of {Math.Max(0, cap - depth)} left";
-            if (noWeights) head = "Target-only plan (no weights set): " + head;
-            var route = new List<(string text, System.Drawing.Color color)> { ($"{head}   (line {depth}/{cap})", tint) };
-
-            float total = 0f, totalWeight = 0f;
-            var taken = System.Drawing.Color.FromArgb(120, 170, 170, 170);
-            var walk = new List<Vector2i>();
-            Vector2i? at = null;
-            for (int k = 0; k < selected.Count; k++)
-            {
-                var chosen = new List<RitualModDef>();
-                if (at.HasValue)
-                {
-                    var cand = RitualCandidatesMemo(at.Value, walk);
-                    int idx = cand.FindIndex(v => SameCoord(v, selected[k]));
-                    if (idx >= 0) chosen = ForetellRoll(k, idx);
-                }
-                total += ForetellValueOf(chosen);
-                totalWeight += ForetellWeightOf(chosen);
-                route.Add(($"{k + 1}. {PlanLabel(selected[k])} (taken)", taken));
-                foreach (var pk in chosen)
-                    route.Add(("     " + ForetellText(pk), ColorUtils.WithAlphaOf(ForetellColor(pk), taken)));
-                walk.Add(selected[k]);
-                at = selected[k];
-            }
+            float value = 0f, weight = 0f;
+            var walk = new List<Vector2i>(selected);
+            Vector2i? at = atStart ? null : tip;
+            var names = new List<string>();
             for (int step = 0; step < plan.Count; step++)
             {
                 var picks = new List<RitualModDef>();
@@ -3080,18 +3053,12 @@ public partial class ExileMapsCore
                     if (idx >= 0)
                     {
                         picks = ForetellRoll(depth + step, idx);
-                        riteRouteCells.Add((depth + step, idx));
+                        riteRouteMaps[(depth + step, idx)] = plan[step];
                     }
                 }
-                total += ForetellValueOf(picks);
-                totalWeight += ForetellWeightOf(picks);
-
-                float stepWeight = ForetellWeightOf(picks);
-                route.Add(picks.Count == 0
-                    ? ($"{depth + step + 1}. {PlanLabel(plan[step])}", sub)
-                    : ($"{depth + step + 1}. {PlanLabel(plan[step])} ({stepWeight:0.#})", sub));
-                foreach (var pk in picks) route.Add(("     " + ForetellText(pk), ForetellColor(pk)));
-                if (picks.Count == 0) route.Add(("     -", sub));
+                value += ForetellValueOf(picks);
+                weight += ForetellWeightOf(picks);
+                names.Add($"{depth + step}. {PlanLabel(plan[step])}");
 
                 if (step > 0 && RitualNodeRect(plan[step], out var prect))
                 {
@@ -3104,20 +3071,17 @@ public partial class ExileMapsCore
                 walk.Add(plan[step]);
                 at = plan[step];
             }
-            if (!foretellRollOk && foretellRollFailed)
-                route.Add(("ritual mod data not loaded - open the atlas once", sub));
-            if (!string.IsNullOrEmpty(ritualPlanNote)) route.Add((ritualPlanNote, tint));
-            route.Add(($"total value {total:0.##} {foretellPriceUnit}   weight {totalWeight:0.#}", tint));
+
+            var parts = new List<string> { $"{prefix}{lead} {PlanLabel(plan[0])}" };
+            if (riteRank == RiteRank.Weight) parts.Add($"weight {weight:0.#}");
+            if (value > 0f) parts.Add($"{value:0.##} {foretellPriceUnit}");
+            parts.Add($"line {depth}/{RitualMaxLine()}");
+            riteStatus = string.Join(" | ", parts);
+            if (!string.IsNullOrEmpty(ritualPlanNote)) riteStatus += " | " + ritualPlanNote;
+            riteStatusTip = string.Join("\n", names);
+            if (atStart && !hovered.HasValue && !string.IsNullOrEmpty(ritualStartSearchNote)) riteStatusTip += "\n" + ritualStartSearchNote;
 
             FlushHover();
-
-            const float pad = 6f;
-            var (rw, rh, rl) = MeasurePanel(route, pad);
-            var rpos = RitualPanelPos();
-            RegisterPanel(rpos, rw, rh, pad, rl, route, RitualPanelBg);
-            ritualPanelSize = new Vector2(rw, rh);
-            ritualUiActive = true; ritualUiAtStart = atStart;
-            ritualUiPos = new Vector2(rpos.X, rpos.Y + rh + 4f);
         }
         catch (Exception e) { LogError($"LayoutRitualForetellings failed: {e.Message}"); }
     }
