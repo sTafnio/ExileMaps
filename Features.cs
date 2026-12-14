@@ -2113,28 +2113,86 @@ public partial class ExileMapsCore
     private bool foretellRollOk;
     private bool foretellRollFailed;
 
+    private sealed class ForetellRawRow
+    {
+        public string key;
+        public uint weight;
+        public List<string> fam;
+        public int stat;
+    }
+
+    private List<ForetellRawRow> foretellRawRows;
+    private const string ForetellRowsFile = "rite-rows.json";
+
+    // The game holds RitualAtlasLineMods only while it needs it (around the Rite selection), so the rows are kept
+    // once read, in memory and in the config folder (rite-rows.json).
+    private List<ForetellRawRow> ForetellRawRows()
+    {
+        if (foretellRawRows == null && !foretellRowsFileTried)
+        {
+            foretellRowsFileTried = true;
+            var saved = Path.Combine(ConfigDirectory, ForetellRowsFile);
+            try { if (File.Exists(saved)) foretellRawRows = JsonConvert.DeserializeObject<List<ForetellRawRow>>(File.ReadAllText(saved)); }
+            catch (Exception e) { LogError($"reading {ForetellRowsFile} failed: {e.Message}"); }
+        }
+
+        // Read from the game once a run (a patch can change the rows); after that the kept rows, since the wrapper's
+        // entries would point into memory the game may have freed.
+        if (foretellRowsReadThisRun) return foretellRawRows;
+        var file = GameController.Files.RitualAtlasLineMods;
+        if (file == null) return foretellRawRows;
+        var read = ForetellRowsFromGame(file);
+        // ExileCore2 lists the game's files at area changes only: one the game loads later (this one, when it rolls a
+        // Rite) needs a fresh list. Costs ~70 ms, so at most every 10 s, and only until the rows are read.
+        if (read.Count == 0 && foretellFilesRescan.ElapsedMilliseconds > 10_000)
+        {
+            foretellFilesRescan.Restart();
+            GameController.Files.LoadFiles();
+            file.Reload();
+            read = ForetellRowsFromGame(file);
+        }
+        if (read.Count == 0) return foretellRawRows;
+
+        foretellRowsReadThisRun = true;
+        string json = JsonConvert.SerializeObject(read);
+        if (foretellRawRows == null || json != JsonConvert.SerializeObject(foretellRawRows))
+        {
+            try { File.WriteAllText(Path.Combine(ConfigDirectory, ForetellRowsFile), json); }
+            catch (Exception e) { LogError($"saving {ForetellRowsFile} failed: {e.Message}"); }
+        }
+        return foretellRawRows = read;
+    }
+
+    private static List<ForetellRawRow> ForetellRowsFromGame(ExileCore2.PoEMemory.FilesInMemory.UniversalFileWrapper<ExileCore2.PoEMemory.FilesInMemory.RitualAtlasLineMod> file)
+    {
+        var read = new List<ForetellRawRow>();
+        foreach (var r in file.EntriesList)
+            if (r?.Mod1 is { Key: { Length: > 0 } } mod)
+                read.Add(new ForetellRawRow { key = mod.Key, weight = (uint)Math.Max(0, r.Weight), fam = mod.Groups, stat = r.Stat?.ID ?? 0 });
+        return read;
+    }
+
+    private bool foretellRowsFileTried;
+    private bool foretellRowsReadThisRun;
+    private readonly Stopwatch foretellFilesRescan = Stopwatch.StartNew();
+
     // The game's RitualAtlasLineMods rows; a row with a stat gate needs that stat nonzero in the atlas stats.
     private List<ForetellRow> ForetellRowsFor(IReadOnlyDictionary<int, int> stats)
     {
         try
         {
-            var rows = GameController.Files.RitualAtlasLineMods?.EntriesList;
+            var rows = ForetellRawRows();
             if (rows == null || rows.Count == 0) return null;
 
             var built = new List<ForetellRow>(rows.Count);
             foreach (var r in rows)
-            {
-                var mod = r?.Mod1;
-                if (mod == null) continue;
-                int statId = r.Stat?.ID ?? 0;
                 built.Add(new ForetellRow
                 {
-                    key = mod.Key,
-                    weight = (uint)Math.Max(0, r.Weight),
-                    fam = mod.Groups,
-                    enabled = statId == 0 || stats.GetValueOrDefault(statId) != 0,
+                    key = r.key,
+                    weight = r.weight,
+                    fam = r.fam,
+                    enabled = r.stat == 0 || stats.GetValueOrDefault(r.stat) != 0,
                 });
-            }
             int usable = built.Count(b => b.enabled && b.weight > 0);
             if (Settings.Features.DebugRitualRolls)
                 LogMessage($"ForetellRows n={built.Count} usable={usable} stats={stats.Count}");
