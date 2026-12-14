@@ -2976,6 +2976,28 @@ public partial class ExileMapsCore
             if (!Settings.Features.RitualPlanner) { FlushHover(); return; }
             if (foretellPricesStale) { RefreshForetellPrices(out foretellPriceNote); foretellPricesStale = false; }
 
+            // Without weights every route scores 0 and the "best" one is arbitrary: plan only through targets.
+            bool noWeights = !RiteGridHasWeights();
+            bool targetsAhead = RiteTargetMap().Keys.Any(k => k >= Math.Max(1, depth));
+            if (noWeights && !targetsAhead)
+            {
+                ritualStartSearchPending = false;
+                ritualShownPlan = new List<Vector2i>();
+                var info = new List<(string, System.Drawing.Color)>
+                {
+                    (atStart ? "Rite not started" : $"Rite   (line {depth}/{RitualMaxLine()})", tint),
+                    (RiteNoWeightsNote, sub),
+                };
+                var (iw, ih, il) = MeasurePanel(info, 6f);
+                var ipos = RitualPanelPos();
+                RegisterPanel(ipos, iw, ih, 6f, il, info, RitualPanelBg);
+                ritualPanelSize = new Vector2(iw, ih);
+                ritualUiActive = true; ritualUiAtStart = false;
+                ritualUiPos = new Vector2(ipos.X, ipos.Y + ih + 4f);
+                FlushHover();
+                return;
+            }
+
             List<Vector2i> plan;
             if (atStart)
             {
@@ -3022,6 +3044,7 @@ public partial class ExileMapsCore
             string head = atStart
                 ? (hovered.HasValue ? $"Rite plan from {PlanLabel(plan[0])}" : $"Best start: {PlanLabel(plan[0])}   {ritualStartSearchNote}")
                 : $"Rite plan   {plan.Count} of {Math.Max(0, cap - depth)} left";
+            if (noWeights) head = "Target-only plan (no weights set): " + head;
             var route = new List<(string text, System.Drawing.Color color)> { ($"{head}   (line {depth}/{cap})", tint) };
 
             float total = 0f, totalWeight = 0f;

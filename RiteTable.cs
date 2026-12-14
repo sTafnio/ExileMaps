@@ -76,6 +76,19 @@ public partial class ExileMapsCore
         if (riteTableDepth == 0 && Settings.Features.RitualPlanner) ritualStartSearchPending = true;
     }
 
+    private const string RiteNoWeightsNote =
+        "No foretelling weights set: enable NinjaPricer and press Auto-assign from prices, or set weights under Ritual foretellings";
+
+    // Whether any reward in the current grid (steps 1 .. limit - 1) has a nonzero foretelling weight.
+    private bool RiteGridHasWeights()
+    {
+        int limit = RitualMaxLine();
+        for (int step = 1; step < limit; step++)
+            for (int slot = 0; slot < (step == 1 ? RiteSlots : RiteSlots - 1); slot++)
+                if (MathF.Abs(ForetellWeightOf(ForetellRoll(step, slot))) >= 0.05f) return true;
+        return false;
+    }
+
     private bool RiteCellReached(int step, int slot) =>
         step >= 0 && step < riteReach.GetLength(0) && slot >= 0 && slot < RiteSlots && riteReach[step, slot];
 
@@ -198,6 +211,7 @@ public partial class ExileMapsCore
         ImGui.TextUnformatted($"Rite rewards   line {depth}/{limit}");
         Controls.Tip("A reward belongs to a step and a slot: the slot is the map's place among the previous map's\n" +
                      "connections sorted by x, then y. Click a cell to make it its step's target, click again to clear.");
+        if (!RiteGridHasWeights()) ImGui.TextColored(EColor.ToVector4(RitualTargetColor), RiteNoWeightsNote);
 
         var flags = ImGuiTableFlags.Borders | ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.NoHostExtendX;
         if (ImGui.BeginTable("##rite_grid", RiteSlots + 1, flags))
