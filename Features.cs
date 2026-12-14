@@ -1879,7 +1879,7 @@ public partial class ExileMapsCore
 
     #region Ritual Foretelling
 
-    private class RitualModDef { public string id { get; set; } public string text { get; set; } public string item { get; set; } public int count { get; set; } }
+    internal class RitualModDef { public string id { get; set; } public string text { get; set; } public string item { get; set; } public int count { get; set; } }
 
     private static List<RitualModDef> ritualMods;
     private static Dictionary<string, RitualModDef> ritualModsByKey;
@@ -2090,16 +2090,17 @@ public partial class ExileMapsCore
     private readonly Dictionary<(int depth, int index), List<RitualModDef>> foretellRollMemo = new();
     private int foretellRollSeed = int.MinValue;
     private int foretellRollLive = -1;
+    private int foretellRollStats;
     private bool foretellRollOk;
     private bool foretellRollFailed;
 
-    private bool BuildForetellRows()
+    // The game's RitualAtlasLineMods rows; a row with a stat gate needs that stat nonzero in the atlas stats.
+    private List<ForetellRow> ForetellRowsFor(IReadOnlyDictionary<int, int> stats)
     {
-        if (foretellRows != null) return foretellRows.Count > 0;
         try
         {
             var rows = GameController.Files.RitualAtlasLineMods?.EntriesList;
-            if (rows == null || rows.Count == 0) return false;
+            if (rows == null || rows.Count == 0) return null;
 
             var built = new List<ForetellRow>(rows.Count);
             foreach (var r in rows)
@@ -2112,27 +2113,23 @@ public partial class ExileMapsCore
                     key = mod.Key,
                     weight = (uint)Math.Max(0, r.Weight),
                     fam = mod.Groups,
-                    enabled = statId == 0 || RitualStat(statId) > 0,
+                    enabled = statId == 0 || stats.GetValueOrDefault(statId) != 0,
                 });
             }
             int usable = built.Count(b => b.enabled && b.weight > 0);
             if (Settings.Features.DebugRitualRolls)
-                LogMessage($"ForetellRows n={built.Count} usable={usable}");
-            if (usable == 0) return false;
-
-            foretellRows = built;
-            return true;
+                LogMessage($"ForetellRows n={built.Count} usable={usable} stats={stats.Count}");
+            return usable == 0 ? null : built;
         }
-        catch (Exception e) { LogError($"BuildForetellRows failed: {e.Message}"); return false; }
+        catch (Exception e) { LogError($"ForetellRowsFor failed: {e.Message}"); return null; }
     }
 
-    private ForetellRow ForetellPick(int seed, int depth, int index, int modCount, List<string> exclude)
+    private static ForetellRow ForetellPick(List<ForetellRow> rows, int seed, int depth, int index, int modCount, List<string> exclude)
     {
-        if (!BuildForetellRows()) return null;
         var rng = new RitualRng((uint)seed, (uint)depth, (uint)index, (uint)modCount);
         uint total = 0;
         ForetellRow chosen = null;
-        foreach (var r in foretellRows)
+        foreach (var r in rows)
         {
             if (!r.enabled || r.weight == 0) continue;
             if (exclude != null && r.fam != null)
@@ -2152,6 +2149,27 @@ public partial class ExileMapsCore
             ? def
             : new RitualModDef { id = key, text = key };
 
+    // The cell (step = depth, slot = index) for a seed, from the given atlas stats; empty when the rows aren't loaded.
+    internal List<RitualModDef> ForetellRoll(int seed, int depth, int index, IReadOnlyDictionary<int, int> stats)
+    {
+        var rows = ForetellRowsFor(stats);
+        return rows == null ? new List<RitualModDef>() : ForetellCell(rows, seed, depth, index, stats.GetValueOrDefault(RitualSecondModStat));
+    }
+
+    private List<RitualModDef> ForetellCell(List<ForetellRow> rows, int seed, int depth, int index, int secondChance)
+    {
+        var result = new List<RitualModDef>(2);
+        var first = ForetellPick(rows, seed, depth, index, 0, null);
+        if (first == null) return result;
+        result.Add(ForetellDef(first.key));
+        if (RitualSecondMod(seed, depth, index, secondChance))
+        {
+            var second = ForetellPick(rows, seed, depth, index, 1, first.fam);
+            if (second != null) result.Add(ForetellDef(second.key));
+        }
+        return result;
+    }
+
     private List<RitualModDef> ForetellRoll(int depth, int index)
     {
         var empty = new List<RitualModDef>();
@@ -2160,29 +2178,27 @@ public partial class ExileMapsCore
 
         int seed = panel.RitualForetoldSeed;
         int live = RitualLineCount();
-        if (seed != foretellRollSeed)
+        var stats = RiteStats();
+        if (seed != foretellRollSeed || riteStatsHash != foretellRollStats)
         {
             foretellRollOk = false;
             foretellRollFailed = false;
             foretellRows = null;
         }
-        if (seed != foretellRollSeed || live != foretellRollLive)
+        if (seed != foretellRollSeed || live != foretellRollLive || riteStatsHash != foretellRollStats)
         {
             foretellRollMemo.Clear();
             foretellRollSeed = seed;
             foretellRollLive = live;
+            foretellRollStats = riteStatsHash;
         }
         if (foretellRollMemo.TryGetValue((depth, index), out var cached)) return cached;
 
-        var first = ForetellPick(seed, depth, index, 0, null);
-        if (first == null) { foretellRollFailed = true; return empty; }
+        foretellRows ??= ForetellRowsFor(stats);
+        if (foretellRows == null) { foretellRollFailed = true; return empty; }
 
-        var result = new List<RitualModDef>(2) { ForetellDef(first.key) };
-        if (RitualSecondMod(seed, depth, index))
-        {
-            var second = ForetellPick(seed, depth, index, 1, first.fam);
-            if (second != null) result.Add(ForetellDef(second.key));
-        }
+        var result = ForetellCell(foretellRows, seed, depth, index, stats.GetValueOrDefault(RitualSecondModStat));
+        if (result.Count == 0) { foretellRollFailed = true; return empty; }
 
         if (Settings.Features.DebugRitualRolls)
             LogMessage($"ForetellRoll seed={seed} live={live} d={depth} i={index} -> [{string.Join("|", result.Select(p => p.id))}]");
@@ -2192,21 +2208,16 @@ public partial class ExileMapsCore
         return result;
     }
 
-    private bool RitualSecondMod(int seed, int depth, int index)
+    private bool RitualSecondMod(int seed, int depth, int index, int chance)
     {
-        try
-        {
-            int chance = RitualStat(RitualSecondModStat);
-            if (chance <= 0) return false;
-            if (chance >= 100) return true;
+        if (chance <= 0) return false;
+        if (chance >= 100) return true;
 
-            var gate = new RitualRng((uint)seed, (uint)depth, (uint)index, RitualSecondModSalt);
-            uint roll = gate.Below(100);
-            if (Settings.Features.DebugRitualRolls)
-                LogMessage($"RitualSecondMod d={depth} i={index} chance={chance} roll={roll} -> {roll < (uint)chance}");
-            return roll < (uint)chance;
-        }
-        catch (Exception e) { LogError($"RitualSecondMod failed: {e.Message}"); return false; }
+        var gate = new RitualRng((uint)seed, (uint)depth, (uint)index, RitualSecondModSalt);
+        uint roll = gate.Below(100);
+        if (Settings.Features.DebugRitualRolls)
+            LogMessage($"RitualSecondMod d={depth} i={index} chance={chance} roll={roll} -> {roll < (uint)chance}");
+        return roll < (uint)chance;
     }
 
     private float ForetellValueOf(List<RitualModDef> picks)
@@ -2239,45 +2250,70 @@ public partial class ExileMapsCore
         catch { return []; }
     }
 
-    private List<Vector2i> RitualNeighbours(Vector2i coord)
+    private Dictionary<Vector2i, Vector2i[]> ritualLinks = new();
+    private long ritualLinksAt;
+    private const long RitualLinksCacheMs = 2000;
+
+    // A map's connection slots from AtlasPanel.Points; empty slots ((0,0)) left out, as the game does.
+    private Vector2i[] RitualNeighbours(Vector2i coord)
     {
-        try
+        long now = Environment.TickCount64;
+        if (now - ritualLinksAt > RitualLinksCacheMs)
         {
-            var set = AtlasPanel?.Points?.FirstOrDefault(p => p.Source == coord);
-            return set?.Targets ?? [];
+            ritualLinksAt = now;
+            try
+            {
+                var links = new Dictionary<Vector2i, Vector2i[]>();
+                foreach (var p in AtlasPanel?.Points ?? [])
+                    links[p.Source] = p.Targets.Where(t => t.X != 0 || t.Y != 0).ToArray();
+                ritualLinks = links;
+            }
+            catch (Exception e) { DebugSwallow("RitualNeighbours", e); }
         }
-        catch { return []; }
+        return ritualLinks.TryGetValue(coord, out var n) ? n : [];
     }
 
-    private const int RitualMaxLineStat = 26381;
-    private const int RitualSecondModStat = 26382;
+    private static readonly int RitualMaxLineStat = (int)GameStat.MapRitualRiteAdditionalMaps;
+    private static readonly int RitualSecondModStat = (int)GameStat.MapRitualRiteAdditionalModifierChancePct;
     private const uint RitualSecondModSalt = 0x91DA3AD9u;
     private const int RitualBaseLineLength = 5;
 
-    private int RitualStat(int statId)
-    {
-        try { return GameController.IngameState.ServerData.AtlasStats?.GetValueOrDefault((GameStat)statId, 0) ?? 0; }
-        catch { return 0; }
-    }
+    private Dictionary<int, int> riteStats = new();
+    private int riteStatsHash;
+    private long riteStatsAt;
 
-    private const long RitualMaxLineCacheMs = 500;
-    private long ritualMaxLineAt;
-    private int ritualMaxLineCached = RitualBaseLineLength;
-
-    private int RitualMaxLine()
+    // The character's atlas stats as the Rite roll sees them (RiteReads).
+    private IReadOnlyDictionary<int, int> RiteStats()
     {
         long now = Environment.TickCount64;
-        if (now - ritualMaxLineAt < RitualMaxLineCacheMs) return ritualMaxLineCached;
-        ritualMaxLineAt = now;
-        ritualMaxLineCached = RitualBaseLineLength + RitualStat(RitualMaxLineStat);
-        return ritualMaxLineCached;
+        if (now - riteStatsAt < RitualMaxLineCacheMs) return riteStats;
+        riteStatsAt = now;
+        try
+        {
+            var read = RiteReads.AtlasStats(GameController.Memory, AtlasPanel?.Address ?? 0);
+            if (read != null)
+            {
+                int hash = read.Count;
+                foreach (var (k, v) in read.OrderBy(p => p.Key)) hash = HashCode.Combine(hash, k, v);
+                riteStats = read;
+                riteStatsHash = hash;
+            }
+        }
+        catch (Exception e) { DebugSwallow("RiteStats", e); }
+        return riteStats;
     }
+
+    private int RitualStat(int statId) => RiteStats().GetValueOrDefault(statId);
+
+    private const long RitualMaxLineCacheMs = 500;
+
+    private int RitualMaxLine() => RitualBaseLineLength + RitualStat(RitualMaxLineStat);
 
     private List<Vector2i> RitualValidTargets()
     {
         try
         {
-            var list = new List<Vector2i>(AtlasPanel?.SelectableForetoldRitualMaps ?? []);
+            var list = RiteReads.SelectableMaps(GameController.Memory, AtlasPanel?.Address ?? 0);
             list.Sort((p, q) => p.X != q.X ? p.X.CompareTo(q.X) : p.Y.CompareTo(q.Y));
             return list;
         }
@@ -2285,6 +2321,7 @@ public partial class ExileMapsCore
     }
 
     private HashSet<Vector2i> ritualValidNow = new();
+    private int ritualValidHash;
     private long ritualValidNowAt;
     private const int RitualValidCacheMs = 500;
 
@@ -2295,6 +2332,9 @@ public partial class ExileMapsCore
         {
             ritualValidNow = new HashSet<Vector2i>(RitualValidTargets());
             ritualValidNowAt = now;
+            int hash = ritualValidNow.Count;
+            foreach (var c in ritualValidNow) hash = unchecked(hash + HashCode.Combine(c.X, c.Y));
+            ritualValidHash = hash;
             if (Settings.Features.DebugRitualRolls)
                 LogMessage($"RitualValidNow n={ritualValidNow.Count} [{string.Join(" ", ritualValidNow.Select(c => $"({c.X},{c.Y})"))}]");
         }
@@ -2351,7 +2391,7 @@ public partial class ExileMapsCore
             if (panel == null) return false;
             seed = panel.RitualForetoldSeed;
             depth = RitualLineCount();
-            selecting = panel.IsRitualForetoldSelectionActive;
+            selecting = RiteReads.SelectionActive(GameController.Memory, panel.Address);
 
             if (Settings.Features.DebugRitualRolls)
             {
@@ -2392,9 +2432,10 @@ public partial class ExileMapsCore
     private readonly Dictionary<Vector2i, int> ritualPlanSteps = new();
     public bool ritualStartSearchPending;
     private List<Vector2i> ritualBestStartPlan = new();
-    private (int seed, int wver, int steps, bool dataOk, bool unlocked) ritualBestStartKey;
+    private (int seed, int wver, int steps, bool dataOk, bool unlocked, int rver) ritualBestStartKey;
     private string ritualStartSearchNote;
     private string ritualPlanActionNote;
+    private string ritualPlanNote;
     private bool ritualUiActive;
     private Vector2 ritualUiPos;
     private Vector2 ritualPanelSize;
@@ -2405,7 +2446,10 @@ public partial class ExileMapsCore
     private List<Vector2i> ritualShownPlan = new();
     private const float RitualHoverSlack = 0.6f;
     public List<Vector2i> RitualPlanCoords => ritualPlan;
-    private (int seed, int depth, Vector2i tip, int wver, int steps, bool dataOk, bool unlocked) ritualPlanKey;
+    private (int seed, int depth, Vector2i tip, int wver, int steps, bool dataOk, bool unlocked, int rver) ritualPlanKey;
+
+    // Changes with the targets, the atlas stats and the game's list of maps to pick, so cached plans are redone.
+    private int RiteVersion => HashCode.Combine(riteTargetsVersion, riteStatsHash, ritualValidHash, Settings.Features.RitualRewardTable);
 
     private List<Vector2i> RitualCandidatesMemo(Vector2i tip, List<Vector2i> selected)
     {
@@ -2421,26 +2465,73 @@ public partial class ExileMapsCore
         return result;
     }
 
-    private float RitualBestPath(int depth, Vector2i tip, List<Vector2i> selected, int steps, List<Vector2i> into)
-        => RitualBestPath(depth, tip, selected, steps, into, false);
+    // One exhaustive search: the line's length, the target slot per step and a time budget.
+    private sealed class RiteSearch
+    {
+        public int Limit;
+        public int[] Slots = [];
+        public int Reach = -1;
+        public long Deadline;
+        public bool TimedOut;
 
-    private float RitualBestPath(int depth, Vector2i tip, List<Vector2i> selected, int steps, List<Vector2i> into, bool liveStep)
+        public int Target(int step) => step >= 0 && step < Slots.Length ? Slots[step] : -1;
+
+        public bool Expired()
+        {
+            if (!TimedOut && Stopwatch.GetTimestamp() > Deadline) TimedOut = true;
+            return TimedOut;
+        }
+    }
+
+    private const double RitePlanBudgetMs = 50;
+    private const double RiteAllStartsBudgetMs = 400;
+
+    // Targets from fromStep on; Reach is the last of them, the step every accepted route must get to.
+    private RiteSearch NewRiteSearch(int fromStep, double budgetMs)
+    {
+        int limit = RitualMaxLine();
+        var s = new RiteSearch
+        {
+            Limit = limit,
+            Slots = new int[Math.Max(limit, 1)],
+            Deadline = Stopwatch.GetTimestamp() + (long)(budgetMs * Stopwatch.Frequency / 1000.0),
+        };
+        Array.Fill(s.Slots, -1);
+        foreach (var (step, slot) in RiteTargetMap())
+            if (step >= fromStep && step < limit) { s.Slots[step] = slot; s.Reach = Math.Max(s.Reach, step); }
+        return s;
+    }
+
+    private int RiteLastTarget(int fromStep)
+    {
+        int last = -1, limit = RitualMaxLine();
+        foreach (var step in RiteTargetMap().Keys)
+            if (step >= fromStep && step < limit) last = Math.Max(last, step);
+        return last;
+    }
+
+    // Best summed weight of up to `steps` more maps after tip, the first being step `depth`. A targeted step only takes
+    // its target slot, and a route must get to s.Reach: NegativeInfinity when none does.
+    private float RitualBestPath(int depth, Vector2i tip, List<Vector2i> selected, int steps, List<Vector2i> into, bool liveStep, RiteSearch s)
     {
         into.Clear();
-        if (steps <= 0) return 0f;
+        float none = depth > s.Reach ? 0f : float.NegativeInfinity;
+        if (steps <= 0 || depth >= s.Limit || s.Expired()) return none;
         var candidates = RitualCandidatesMemo(tip, selected);
-        if (candidates.Count == 0) return 0f;
+        int want = s.Target(depth);
 
         float best = float.NegativeInfinity;
         var scratch = new List<Vector2i>();
         for (int i = 0; i < candidates.Count; i++)
         {
+            if (want >= 0 && i != want) continue;
             if (liveStep ? !RitualSelectableNow(candidates[i]) : !RitualSelectable(candidates[i])) continue;
             if (!RitualPlannable(candidates[i])) continue;
-            float here = ForetellWeightOf(ForetellRoll(depth, i));
             selected.Add(candidates[i]);
-            float rest = RitualBestPath(depth + 1, candidates[i], selected, steps - 1, scratch);
+            float rest = RitualBestPath(depth + 1, candidates[i], selected, steps - 1, scratch, false, s);
             selected.RemoveAt(selected.Count - 1);
+            if (float.IsNegativeInfinity(rest)) continue;
+            float here = ForetellWeightOf(ForetellRoll(depth, i));
             if (here + rest > best)
             {
                 best = here + rest;
@@ -2449,34 +2540,45 @@ public partial class ExileMapsCore
                 into.AddRange(scratch);
             }
         }
-        return best == float.NegativeInfinity ? 0f : best;
+        return float.IsNegativeInfinity(best) ? none : best;
     }
 
-    private float RitualEvaluateStart(Vector2i start, int steps, List<Vector2i> into)
+    private float RitualEvaluateStart(Vector2i start, int steps, List<Vector2i> into, RiteSearch s)
     {
         into.Clear();
         into.Add(start);
-        if (steps <= 1) return 0f;
         var tail = new List<Vector2i>();
-        float score = RitualBestPath(1, start, new List<Vector2i> { start }, steps - 1, tail);
+        float score = steps <= 1
+            ? (s.Reach < 1 ? 0f : float.NegativeInfinity)
+            : RitualBestPath(1, start, new List<Vector2i> { start }, steps - 1, tail, false, s);
+        if (float.IsNegativeInfinity(score)) { into.Clear(); return score; }
         into.AddRange(tail);
         return score;
     }
 
+    // Maps to plan from the start: the setting, at least up to the last target, at most the line's length.
     private int RitualStartSteps()
     {
-        int steps = Math.Clamp(Settings.Features.RitualPlanSteps, 1, 8);
+        int steps = Math.Max(Math.Clamp(Settings.Features.RitualPlanSteps, 1, 8), RiteLastTarget(1) + 1);
         int cap = RitualMaxLine();
         return cap > 0 ? Math.Min(steps, cap) : steps;
     }
 
+    private static string RiteCutNote(RiteSearch s, double budgetMs) =>
+        s.TimedOut ? $"search stopped at its {budgetMs:0} ms budget" : null;
+
     private List<Vector2i> RitualPlanFromStart(int seed, Vector2i start)
     {
-        var key = (seed, -1, start, weightsRecalcVersion, RitualStartSteps(), foretellRollOk, Settings.Features.RitualPlanUnlockedOnly);
+        int steps = RitualStartSteps();
+        var key = (seed, -1, start, weightsRecalcVersion, steps, foretellRollOk, Settings.Features.RitualPlanUnlockedOnly, RiteVersion);
         if (key.Equals(ritualPlanKey)) return ritualPlan;
         ritualPlanKey = key;
+        var s = NewRiteSearch(1, RitePlanBudgetMs);
         var plan = new List<Vector2i>();
-        RitualEvaluateStart(start, RitualStartSteps(), plan);
+        float score = RitualEvaluateStart(start, steps, plan, s);
+        ritualPlanNote = float.IsNegativeInfinity(score)
+            ? $"no line from {NodeNameAt(start)} fits the targets"
+            : RiteCutNote(s, RitePlanBudgetMs);
         ritualPlan = plan;
         return plan;
     }
@@ -2484,41 +2586,47 @@ public partial class ExileMapsCore
     private void SearchBestRitualStart(int seed, List<Vector2i> starts)
     {
         int steps = RitualStartSteps();
+        var s = NewRiteSearch(1, RiteAllStartsBudgetMs);
 
         var best = new List<Vector2i>();
         float bestScore = float.NegativeInfinity;
         var scratch = new List<Vector2i>();
-        int looked = 0;
+        int looked = 0, fits = 0;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         foreach (var start in starts)
         {
+            if (s.TimedOut) break;
             if (!RitualSelectable(start) || !RitualPlannable(start)) continue;
             looked++;
-            float score = RitualEvaluateStart(start, steps, scratch);
+            float score = RitualEvaluateStart(start, steps, scratch, s);
+            if (float.IsNegativeInfinity(score)) continue;
+            fits++;
             if (score > bestScore) { bestScore = score; best = new List<Vector2i>(scratch); }
         }
         sw.Stop();
 
         ritualBestStartPlan = best;
-        ritualBestStartKey = (seed, weightsRecalcVersion, steps, foretellRollOk, Settings.Features.RitualPlanUnlockedOnly);
+        ritualBestStartKey = (seed, weightsRecalcVersion, steps, foretellRollOk, Settings.Features.RitualPlanUnlockedOnly, RiteVersion);
         ritualStartSearchNote = $"searched {looked} starts in {sw.ElapsedMilliseconds} ms";
+        if (s.Reach >= 0) ritualStartSearchNote += $", {fits} fit the targets";
+        if (s.TimedOut) ritualStartSearchNote += $", stopped at the {RiteAllStartsBudgetMs:0} ms budget";
+        ritualPlanNote = best.Count == 0 && s.Reach >= 0 ? RiteNoRouteWhy() : null;
         ritualPlanKey = default;
     }
 
     private void RefreshRitualPlan(int seed, int depth, Vector2i tip, List<Vector2i> selected)
     {
         int remaining = RitualMaxLine() - depth;
-        int steps = Math.Clamp(Settings.Features.RitualPlanSteps, 1, 8);
-        if (remaining > 0) steps = Math.Min(steps, remaining);
-        else steps = 0;
-        var key = (seed, depth, tip, weightsRecalcVersion, steps, foretellRollOk, Settings.Features.RitualPlanUnlockedOnly);
+        int steps = Math.Max(Math.Clamp(Settings.Features.RitualPlanSteps, 1, 8), RiteLastTarget(depth) - depth + 1);
+        steps = remaining > 0 ? Math.Min(steps, remaining) : 0;
+        var key = (seed, depth, tip, weightsRecalcVersion, steps, foretellRollOk, Settings.Features.RitualPlanUnlockedOnly, RiteVersion);
         if (key.Equals(ritualPlanKey)) return;
         ritualPlanKey = key;
         var plan = new List<Vector2i>();
-        if (steps > 0)
-            RitualBestPath(depth, tip, new List<Vector2i>(selected), steps, plan, true);
+        var s = NewRiteSearch(depth, RitePlanBudgetMs);
+        float score = steps > 0 ? RitualBestPath(depth, tip, new List<Vector2i>(selected), steps, plan, true, s) : 0f;
+        ritualPlanNote = float.IsNegativeInfinity(score) ? RiteNoRouteWhy() : RiteCutNote(s, RitePlanBudgetMs);
         ritualPlan = plan;
-        
     }
 
     private bool RitualNodeRect(Vector2i coord, out RectangleF rect)
@@ -2573,13 +2681,18 @@ public partial class ExileMapsCore
 
             var starts = RitualValidTargets();
             int steps = RitualStartSteps();
+            var s = NewRiteSearch(1, RiteAllStartsBudgetMs);
             var sw = System.Diagnostics.Stopwatch.StartNew();
 
             var scratch = new List<Vector2i>();
+            int looked = 0;
             foreach (var start in starts)
             {
+                if (s.TimedOut) break;
                 if (!RitualSelectable(start) || !RitualPlannable(start)) continue;
-                float weight = RitualEvaluateStart(start, steps, scratch);
+                looked++;
+                float weight = RitualEvaluateStart(start, steps, scratch, s);
+                if (float.IsNegativeInfinity(weight)) continue;
                 var plan = new List<Vector2i>(scratch);
 
                 float value = 0f;
@@ -2605,7 +2718,9 @@ public partial class ExileMapsCore
             }
             sw.Stop();
             rows.Sort((a, b) => b.Weight.CompareTo(a.Weight));
-            ritualStartRowsNote = $"{rows.Count} starts scored in {sw.ElapsedMilliseconds} ms";
+            ritualStartRowsNote = $"{looked} starts scored in {sw.ElapsedMilliseconds} ms";
+            if (s.Reach >= 0) ritualStartRowsNote += rows.Count > 0 ? $", {rows.Count} fit the targets" : $", none fits: {RiteNoRouteWhy()}";
+            if (s.TimedOut) ritualStartRowsNote += $", stopped at the {RiteAllStartsBudgetMs:0} ms budget";
         }
         catch (Exception e) { ritualStartRowsNote = e.Message; LogError($"BuildRitualStartRows failed: {e.Message}"); }
         ritualStartRows = rows;
@@ -2613,6 +2728,11 @@ public partial class ExileMapsCore
 
     private void DrawRitualBody()
     {
+        if (RiteTableLive())
+        {
+            DrawRiteTable();
+            ImGui.Separator();
+        }
         if (ImGui.Button("Score all starts")) BuildRitualStartRows();
         Controls.Tip("Plans from every valid starting map.");
         if (!string.IsNullOrEmpty(ritualStartRowsNote))
@@ -2709,41 +2829,49 @@ public partial class ExileMapsCore
 
     public void DrawRitualOverlayButtons()
     {
-        if (!ritualUiActive) { ritualPanelDragging = false; return; }
+        if (!ritualUiActive) ritualPanelDragging = false;
+        bool table = RiteTableLive();
+        if (!ritualUiActive && !table) return;
         try
         {
-            HandleRitualPanelDrag();
+            if (ritualUiActive) HandleRitualPanelDrag();
 
-            ImGui.SetNextWindowPos(ritualUiPos, ImGuiCond.Always);
+            ImGui.SetNextWindowPos(ritualUiActive ? ritualUiPos : RitualPanelPos(), ImGuiCond.Always);
             var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove
                       | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar
                       | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing;
 
             if (ImGui.Begin("##rite_actions", flags))
             {
-                ImGui.BeginDisabled(!ritualUiAtStart);
-                if (ImGui.Button("Find best start")) ritualStartSearchPending = true;
-                ImGui.EndDisabled();
-
-                bool hasPlan = ritualShownPlan is { Count: > 0 };
-                ImGui.SameLine();
-                ImGui.BeginDisabled(!hasPlan);
-                if (HacksCameraPanReady)
-                {
-                    if (ImGui.Button("Go to first map")) GotoNode(NodeAtCoords(ritualShownPlan[0]));
-                    ImGui.SameLine();
-                }
-                if (ImGui.Button("Waypoint to first map")) ritualPlanActionNote = RitualPlanToWaypoint();
-                ImGui.SameLine();
-                if (ImGui.Button("Tour whole Rite")) ritualPlanActionNote = RitualPlanToTour();
-                ImGui.EndDisabled();
-
-                if (!string.IsNullOrEmpty(ritualPlanActionNote))
-                    ImGui.TextDisabled(ritualPlanActionNote);
+                if (ritualUiActive) DrawRitualActionButtons();
+                if (table) DrawRiteTable();
             }
             ImGui.End();
         }
         catch (Exception e) { LogError($"DrawRitualOverlayButtons failed: {e.Message}"); }
+    }
+
+    private void DrawRitualActionButtons()
+    {
+        ImGui.BeginDisabled(!ritualUiAtStart);
+        if (ImGui.Button("Find best start")) ritualStartSearchPending = true;
+        ImGui.EndDisabled();
+
+        bool hasPlan = ritualShownPlan is { Count: > 0 };
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!hasPlan);
+        if (HacksCameraPanReady)
+        {
+            if (ImGui.Button("Go to first map")) GotoNode(NodeAtCoords(ritualShownPlan[0]));
+            ImGui.SameLine();
+        }
+        if (ImGui.Button("Waypoint to first map")) ritualPlanActionNote = RitualPlanToWaypoint();
+        ImGui.SameLine();
+        if (ImGui.Button("Tour whole Rite")) ritualPlanActionNote = RitualPlanToTour();
+        ImGui.EndDisabled();
+
+        if (!string.IsNullOrEmpty(ritualPlanActionNote))
+            ImGui.TextDisabled(ritualPlanActionNote);
     }
 
     public string RitualPlanToWaypoint()
@@ -2788,6 +2916,8 @@ public partial class ExileMapsCore
         ritualPlanSteps.Clear();
         ritualPaneled.Clear();
         ritualUiActive = false;
+        riteTableActive = false;
+        riteRouteCells.Clear();
         if (!Settings.Features.ShowRitualForetellings) return;
         try
         {
@@ -2801,6 +2931,7 @@ public partial class ExileMapsCore
             var tip = atStart ? default : selected[selected.Count - 1];
 
             var options = atStart ? RitualValidTargets() : RitualCandidates(tip, selected);
+            RefreshRiteTable(seed, depth, selected, options);
             if (options.Count == 0) return;
 
             var tint = ButtonKindColor(RitualKind);
@@ -2855,7 +2986,7 @@ public partial class ExileMapsCore
                 }
 
                 if (hovered.HasValue) plan = RitualPlanFromStart(seed, hovered.Value);
-                else if (ritualBestStartKey.Equals((seed, weightsRecalcVersion, RitualStartSteps(), foretellRollOk, Settings.Features.RitualPlanUnlockedOnly)))
+                else if (ritualBestStartKey.Equals((seed, weightsRecalcVersion, RitualStartSteps(), foretellRollOk, Settings.Features.RitualPlanUnlockedOnly, RiteVersion)))
                     plan = ritualBestStartPlan;
                 else plan = null;
 
@@ -2866,6 +2997,7 @@ public partial class ExileMapsCore
                         ("Rite not started", tint),
                         ("hover any glowing map to plan from it, or use Find best start", sub),
                     };
+                    if (!string.IsNullOrEmpty(ritualPlanNote)) hint.Add((ritualPlanNote, tint));
                     var (hw2, hh2, hl2) = MeasurePanel(hint, 6f);
                     var hpos = RitualPanelPos();
                     RegisterPanel(hpos, hw2, hh2, 6f, hl2, hint, RitualPanelBg);
@@ -2922,7 +3054,11 @@ public partial class ExileMapsCore
                     int idx = cand.FindIndex(v => SameCoord(v, plan[step]));
                     if (Settings.Features.DebugRitualRolls)
                         LogMessage($"RitePlan step={step} d={depth + step} tip=({at.Value.X},{at.Value.Y}) pick=({plan[step].X},{plan[step].Y}) idx={idx} cand=[{string.Join(" ", cand.Select(c => $"({c.X},{c.Y})"))}]");
-                    if (idx >= 0) picks = ForetellRoll(depth + step, idx);
+                    if (idx >= 0)
+                    {
+                        picks = ForetellRoll(depth + step, idx);
+                        riteRouteCells.Add((depth + step, idx));
+                    }
                 }
                 total += ForetellValueOf(picks);
                 totalWeight += ForetellWeightOf(picks);
@@ -2947,6 +3083,7 @@ public partial class ExileMapsCore
             }
             if (!foretellRollOk && foretellRollFailed)
                 route.Add(("ritual mod data not loaded - open the atlas once", sub));
+            if (!string.IsNullOrEmpty(ritualPlanNote)) route.Add((ritualPlanNote, tint));
             route.Add(($"total value {total:0.##} {foretellPriceUnit}   weight {totalWeight:0.#}", tint));
 
             FlushHover();

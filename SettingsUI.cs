@@ -731,6 +731,9 @@ public partial class ExileMapsCore
 
             if (rf.ShowRitualForetellings)
             {
+                d |= Check("Reward table", () => rf.RitualRewardTable, v => rf.RitualRewardTable = v);
+                Controls.Tip("While the Rite selection is open: every step's rewards by slot. Click a cell to make it that step's target.");
+
                 d |= Check("Route planner", () => rf.RitualPlanner, v => rf.RitualPlanner = v);
                 Controls.Tip("Pick the heaviest path through the Rite, by foretelling weight.");
 

@@ -549,6 +549,10 @@ public class FeatureSettings
     public int RitualPlanSteps = 6;
     public bool RitualPlanUnlockedOnly = false;
     public System.Numerics.Vector2 RitualPanelPos = new System.Numerics.Vector2(20f, 180f);
+    public bool RitualRewardTable = true;
+    // Reward-table targets (step -> slot, 0-based) for the seed RitualTargetSeed; cleared when another seed shows.
+    public int RitualTargetSeed = 0;
+    public Dictionary<int, int> RitualTargets = new();
 
     public bool ShowAtlasButton = true;
 
