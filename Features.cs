@@ -905,7 +905,7 @@ public partial class ExileMapsCore
             Vector2i bestCoord = default;
             ExileCore2.Shared.RectangleF bestRect = default;
             float bestDistSq = float.MaxValue;
-            foreach (var d in AtlasPanel.Descriptions)
+            foreach (var d in PanelReads.Nodes(AtlasPanel))
             {
                 ExileCore2.Shared.RectangleF r;
                 try { r = WorldAlignedRect(d, d.Element.GetClientRectCache); } catch { continue; }
@@ -2253,7 +2253,7 @@ public partial class ExileMapsCore
         var panel = AtlasPanel;
         if (panel == null) return empty;
 
-        int seed = panel.RitualForetoldSeed;
+        int seed = PanelReads.RiteSeed(GameController.Memory, panel.Address);
         int live = RitualLineCount();
         var stats = RiteStats();
         if (seed != foretellRollSeed || riteStatsHash != foretellRollStats)
@@ -2315,7 +2315,7 @@ public partial class ExileMapsCore
 
     private int RitualLineCount()
     {
-        try { return AtlasPanel?.SelectedForetoldRitualMaps?.Count ?? 0; }
+        try { return PanelReads.PickedMaps(GameController.Memory, AtlasPanel?.Address ?? 0).Count; }
         catch { return 0; }
     }
 
@@ -2323,7 +2323,7 @@ public partial class ExileMapsCore
 
     private List<Vector2i> RitualSelected()
     {
-        try { return new List<Vector2i>(AtlasPanel?.SelectedForetoldRitualMaps ?? []); }
+        try { return PanelReads.PickedMaps(GameController.Memory, AtlasPanel?.Address ?? 0); }
         catch { return []; }
     }
 
@@ -2331,7 +2331,7 @@ public partial class ExileMapsCore
     private long ritualLinksAt;
     private const long RitualLinksCacheMs = 2000;
 
-    // A map's connection slots from AtlasPanel.Points; empty slots ((0,0)) left out, as the game does.
+    // A map's connection slots from PanelReads.Points; empty slots ((0,0)) left out, as the game does.
     private Vector2i[] RitualNeighbours(Vector2i coord)
     {
         long now = Environment.TickCount64;
@@ -2341,7 +2341,7 @@ public partial class ExileMapsCore
             try
             {
                 var links = new Dictionary<Vector2i, Vector2i[]>();
-                foreach (var p in AtlasPanel?.Points ?? [])
+                foreach (var p in PanelReads.Points(AtlasPanel))
                     links[p.Source] = p.Targets.Where(t => t.X != 0 || t.Y != 0).ToArray();
                 ritualLinks = links;
             }
@@ -2359,7 +2359,7 @@ public partial class ExileMapsCore
     private int riteStatsHash;
     private long riteStatsAt;
 
-    // The character's atlas stats as the Rite roll sees them (RiteReads).
+    // The character's atlas stats as the Rite roll sees them (PanelReads).
     private IReadOnlyDictionary<int, int> RiteStats()
     {
         long now = Environment.TickCount64;
@@ -2367,7 +2367,7 @@ public partial class ExileMapsCore
         riteStatsAt = now;
         try
         {
-            var read = RiteReads.AtlasStats(GameController.Memory, AtlasPanel?.Address ?? 0);
+            var read = PanelReads.AtlasStats(GameController.Memory, AtlasPanel?.Address ?? 0);
             if (read != null)
             {
                 int hash = read.Count;
@@ -2390,7 +2390,7 @@ public partial class ExileMapsCore
     {
         try
         {
-            var list = RiteReads.SelectableMaps(GameController.Memory, AtlasPanel?.Address ?? 0);
+            var list = PanelReads.SelectableMaps(GameController.Memory, AtlasPanel?.Address ?? 0);
             list.Sort((p, q) => p.X != q.X ? p.X.CompareTo(q.X) : p.Y.CompareTo(q.Y));
             return list;
         }
@@ -2466,9 +2466,9 @@ public partial class ExileMapsCore
         {
             var panel = AtlasPanel;
             if (panel == null) return false;
-            seed = panel.RitualForetoldSeed;
+            seed = PanelReads.RiteSeed(GameController.Memory, panel.Address);
             depth = RitualLineCount();
-            selecting = RiteReads.SelectionActive(GameController.Memory, panel.Address);
+            selecting = PanelReads.SelectionActive(GameController.Memory, panel.Address);
 
             if (Settings.Features.DebugRitualRolls)
             {

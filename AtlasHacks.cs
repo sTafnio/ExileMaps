@@ -367,8 +367,7 @@ internal sealed class AtlasCamera
     {
         _samples.Clear();
 
-        var descriptions = panel.Descriptions;
-        if (descriptions == null) return;
+        var descriptions = PanelReads.Nodes(panel);
 
         var best = new List<(float Dist, AtlasNodeDescription Node)>(NearestCount + 1);
         var cutoff = float.MaxValue;

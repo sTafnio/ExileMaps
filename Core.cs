@@ -232,7 +232,7 @@ public partial class ExileMapsCore : BaseSettingsPlugin<ExileMapsSettings>
 
         bool contentChanged = false;
         if (elapsed > 0.5 || mapCache.Count == 0) {
-            int liveCount = AtlasPanel.Descriptions.Count;
+            int liveCount = PanelReads.Nodes(AtlasPanel).Count;
             if (liveCount != lastDescriptionCount) {
                 contentChanged = true;
                 refreshCache = true;

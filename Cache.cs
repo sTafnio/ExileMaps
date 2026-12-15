@@ -44,10 +44,10 @@ public partial class ExileMapsCore
         SeedAtlasModCatalogue();
 
         long tSnap = Stopwatch.GetTimestamp();
-        List<AtlasNodeDescription> atlasNodes = [.. AtlasPanel.Descriptions];
+        List<AtlasNodeDescription> atlasNodes = [.. PanelReads.Nodes(AtlasPanel)];
         lastDescriptionCount = atlasNodes.Count;
 
-        var points = AtlasPanel.Points.ToList();
+        var points = PanelReads.Points(AtlasPanel);
         var forwardPoints = new Dictionary<Vector2i, List<Vector2i>>(points.Count);
         var reverseNeighbors = new Dictionary<Vector2i, List<Vector2i>>(points.Count);
         foreach (var point in points) {
@@ -1159,7 +1159,7 @@ public partial class ExileMapsCore
 
     private Dictionary<long, Vector2i> BuildNodeAddressIndex() {
         var byAddress = new Dictionary<long, Vector2i>();
-        foreach (var d in AtlasPanel.Descriptions) {
+        foreach (var d in PanelReads.Nodes(AtlasPanel)) {
             long a = d?.Element?.Address ?? 0;
             if (a != 0) byAddress[a] = d.Coordinate;
         }
@@ -1207,7 +1207,7 @@ public partial class ExileMapsCore
 
         AtlasNodeDescription closestNode = null;
         float bestDistSq = float.MaxValue;
-        foreach (var d in AtlasPanel.Descriptions) {
+        foreach (var d in PanelReads.Nodes(AtlasPanel)) {
             float distSq = Vector2.DistanceSquared(cursor, WorldAlignedRect(d, d.Element.GetClientRectCache).Center);
             if (distSq < bestDistSq) { bestDistSq = distSq; closestNode = d; }
         }

@@ -171,7 +171,7 @@ public partial class ExileMapsCore
     private bool RiteWindowLive()
     {
         if (!riteWindowActive || TickCount - riteWindowTick > 2) return false;
-        try { return RiteReads.SelectionActive(GameController.Memory, AtlasPanel?.Address ?? 0); }
+        try { return PanelReads.SelectionActive(GameController.Memory, AtlasPanel?.Address ?? 0); }
         catch { return false; }
     }
 
