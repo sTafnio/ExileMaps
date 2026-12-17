@@ -6,18 +6,17 @@ using GameOffsets2.Native;
 
 namespace ExileMaps;
 
-// AtlasPanel fields read from the game's memory, where ExileCore2 is on an old layout. Offsets are PoE2 1.0.0.4.3's
-// (build 2026-12-15_9C7A8F1E); there ExileCore2 finds no nodes, no connections, seed 0 and no picked maps, and its
-// ServerData.AtlasStats is empty. Read-only.
+// AtlasPanel fields read from the game's memory, for when ExileCore2 is on an old layout. Offsets are PoE2 1.0.0.5.2's
+// (build 2026-12-17_56DA1C39); the panel fields were 8 lower in 1.0.0.4.3. Read-only.
 internal static class PanelReads
 {
-    private const int DescriptionsOffset = 0x5C0;    // vector of 0x18-byte entries: i32 x, y, node element, 3D description
-    private const int PointsOffset = 0x5D8;          // vector of 0x44-byte entries: i32 x, y, then 5 x {i32 x, y, curve}
-    private const int SelectionOpenOffset = 0x67F;   // u8, 1 while the Rite selection is open
-    private const int SeedOffset = 0x688;            // i32, the Rite's seed
-    private const int SelectableOffset = 0x690;      // vector of {i32 x, i32 y}: the valid starts, then the next maps
-    private const int PickedOffset = 0x6A8;          // vector of {i32 x, i32 y}: the maps picked, in order
-    private const int OwnerOffset = 0x308;           // AtlasPanel -> owner
+    private const int DescriptionsOffset = 0x5C8;    // vector of 0x18-byte entries: i32 x, y, node element, 3D description
+    private const int PointsOffset = 0x5E0;          // vector of 0x44-byte entries: i32 x, y, then 5 x {i32 x, y, curve}
+    private const int SelectionOpenOffset = 0x687;   // u8, 1 while the Rite selection is open
+    private const int SeedOffset = 0x690;            // i32, the Rite's seed
+    private const int SelectableOffset = 0x698;      // vector of {i32 x, i32 y}: the valid starts, then the next maps
+    private const int PickedOffset = 0x6B0;          // vector of {i32 x, i32 y}: the maps picked, in order
+    private const int OwnerOffset = 0x310;           // AtlasPanel -> owner
     private const int ClientOffset = 0x1B0;          // owner -> client
     private const int AtlasStatsOffset = 0x3CA8;     // client -> atlas stats
     private const int StatRecordsOffset = 0x418;     // vector of 0x28-byte records: u32 Stats key at +0, i32 value at +8

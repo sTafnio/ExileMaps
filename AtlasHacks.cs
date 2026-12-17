@@ -637,7 +637,7 @@ internal sealed class Patcher : IDisposable
             Signature = "83 B8 ?? ?? ?? ?? 23 75 08 48 8B CB E8 ?? ?? ?? ??",
             SigOffset = 12,
             Length = 5,
-            ReferenceAddress = 0x140B99891L,
+            ReferenceAddress = 0x140D39E31L,
             Note = "call that builds the fog material, in WorldMapEndgamePage_FrameMove",
         },
 
@@ -645,100 +645,59 @@ internal sealed class Patcher : IDisposable
         {
             Id = PatchId.ForceAtlasFog,
             Kind = PatchKind.Replace,
-            Signature = "C7 45 60 FF FF 7F FF 49 8B 5E 50 E8 ?? ?? ?? ?? 48 8B 48 08 48 8B 83 ?? ?? ?? ??",
+            Signature = "C7 45 ?? FF FF 7F FF 49 8B 5E 50 E8 ?? ?? ?? ?? 48 8B 48 08 48 8B 83 ?? ?? ?? ?? 48 8D 54 24 ??",
             SigOffset = 23,
             Length = 4,
-            From = new byte[] { 0x18, 0x1C, 0x00, 0x00 },
-            To = new byte[] { 0x20, 0x1C, 0x00, 0x00 },
-            ReferenceAddress = 0x140B9A836L,
-            Note = "reveal-circle branch of WorldMapFowShape_SetupMaterial, repointed from the "
-                 + "WorldMap FoW Reveal C object at page+0x1C18 to WorldMap FoW Hide Sq at page+0x1C20, "
-                 + "so every reveal shape paints fog instead of clearing it",
+            From = new byte[] { 0xA8, 0x19, 0x00, 0x00 },
+            To = new byte[] { 0xB0, 0x19, 0x00, 0x00 },
+            ReferenceAddress = 0x140D3ADDCL,
+            Note = "reveal-circle branch (shape kind 0) of the fog shape setup, repointed from the fow_circle "
+                 + "material at page+0x19A8 to the fow_square (hide) one at page+0x19B0, so these shapes paint "
+                 + "fog instead of clearing it. the faction circles (kinds 3-6, page+0x19A0) are left alone",
         },
 
         new()
         {
             Id = PatchId.UnlockAtlasZoomOut,
             Kind = PatchKind.RetargetFloat,
-            Signature = "F3 0F 5C C8 F3 0F 11 4C 24 ?? 75 ?? F3 0F 10 05 ?? ?? ?? ?? 48 8D 54 24 ?? 0F 2F C8",
+            Signature = "F3 0F 5C C8 F3 0F 11 4C 24 ?? 75 ?? F3 0F 10 05 ?? ?? ?? ?? EB ?? E8 ?? ?? ?? ?? F3 0F 59 C2",
             SigOffset = 12,
             Length = 8,
             Slot = 0,
-            ReferenceAddress = 0x140BA9467L,
-            Note = "wheel handler floor, the one that actually binds",
-        },
-        new()
-        {
-            Id = PatchId.UnlockAtlasZoomOut,
-            Kind = PatchKind.RetargetFloat,
-            Signature = "48 8B 4A 08 0F 28 C8 80 B9 ?? ?? ?? ?? 0A 75 ?? F3 0F 10 05 ?? ?? ?? ??",
-            SigOffset = 16,
-            Length = 8,
-            Slot = 1,
-            ReferenceAddress = 0x140BEE321L,
-            Note = "ZoomStepCmd floor, a cmov not a maxss, so NOPing it would pin the scale instead",
+            ReferenceAddress = 0x140D4BEB7L,
+            Note = "wheel handler floor (0.85)",
         },
         new()
         {
             Id = PatchId.UnlockAtlasZoomOut,
             Kind = PatchKind.Nop,
-            Signature = "0F 28 C8 F3 0F 5F F1 F3 0F 5D F0 48 89 AC 24",
-            SigOffset = 3,
+            Signature = "80 BF ?? ?? ?? ?? 0A 75 ?? F3 0F 10 05 ?? ?? ?? ?? EB ?? 48 8B CF E8 ?? ?? ?? ?? F3 0F 5F F0 F3 0F 5D F1 48 8B AF ?? ?? ?? ?? 45 33 C9 48 8B CD",
+            SigOffset = 27,
             Length = 4,
-            ReferenceAddress = 0x140BB374CL,
-            Note = "ZoomAtCursor maxss, redundant re-clamp",
-        },
-        new()
-        {
-            Id = PatchId.UnlockAtlasZoomOut,
-            Kind = PatchKind.Nop,
-            Signature = "0F 28 C8 F3 0F 5F F1 F3 0F 5D F0 0F 28 DE",
-            SigOffset = 3,
-            Length = 4,
-            ReferenceAddress = 0x140BA9E55L,
-            Note = "TravelToNode maxss, redundant re-clamp",
+            ReferenceAddress = 0x140D57442L,
+            Note = "ZoomAtCursor maxss, re-clamp after the wheel",
         },
 
         new()
         {
             Id = PatchId.UnlockAtlasZoomIn,
             Kind = PatchKind.RetargetFloat,
-            Signature = "F3 0F 10 15 ?? ?? ?? ?? F3 0F 10 0A 41 B1 01 4D 8B 43 ?? F3 0F 5D CA",
-            SigOffset = 0,
+            Signature = "41 80 BA ?? ?? ?? ?? 0A 75 ?? F3 0F 10 05 ?? ?? ?? ?? EB ?? 49 8B CA E8 ?? ?? ?? ?? F3 41 0F 10 09",
+            SigOffset = 10,
             Length = 8,
-            Slot = 2,
-            ReferenceAddress = 0x140BA94D2L,
-            Note = "wheel handler ceiling load, retargeted so the clamp stays and we own its value",
+            Slot = 1,
+            ReferenceAddress = 0x140D4BEEBL,
+            Note = "wheel handler ceiling (1.25)",
         },
         new()
         {
             Id = PatchId.UnlockAtlasZoomIn,
             Kind = PatchKind.Nop,
-            Signature = "0F 28 C8 F3 0F 5F F1 F3 0F 5D F0 48 89 AC 24",
-            SigOffset = 7,
+            Signature = "80 BF ?? ?? ?? ?? 0A 75 ?? F3 0F 10 05 ?? ?? ?? ?? EB ?? 48 8B CF E8 ?? ?? ?? ?? F3 0F 5F F0 F3 0F 5D F1 48 8B AF ?? ?? ?? ?? 45 33 C9 48 8B CD",
+            SigOffset = 31,
             Length = 4,
-            ReferenceAddress = 0x140BB3750L,
-            Note = "ZoomAtCursor minss, redundant re-clamp",
-        },
-        new()
-        {
-            Id = PatchId.UnlockAtlasZoomIn,
-            Kind = PatchKind.Nop,
-            Signature = "0F 28 C8 F3 0F 5F F1 F3 0F 5D F0 0F 28 DE",
-            SigOffset = 7,
-            Length = 4,
-            ReferenceAddress = 0x140BA9E59L,
-            Note = "TravelToNode minss, redundant re-clamp",
-        },
-        new()
-        {
-            Id = PatchId.UnlockAtlasZoomIn,
-            Kind = PatchKind.Nop,
-            Signature = "41 0F 2F 00 48 8D 44 24 ?? F3 0F 11 44 24 ?? 49 0F 46 C0 F3 0F 10 18 F3 0F 5D D9",
-            SigOffset = 23,
-            Length = 4,
-            ReferenceAddress = 0x140BEE367L,
-            Note = "ZoomStepCmd ceiling",
+            ReferenceAddress = 0x140D57446L,
+            Note = "ZoomAtCursor minss, re-clamp after the wheel",
         },
 
         new()
@@ -748,7 +707,7 @@ internal sealed class Patcher : IDisposable
             Anchor = "PoE-%ld-%ld.dmp",
             Length = 15,
             Guard = new byte[] { 0x48, 0x89, 0x5C, 0x24, 0x18, 0x44, 0x88, 0x4C, 0x24, 0x20, 0x48, 0x89, 0x54, 0x24, 0x10 },
-            ReferenceAddress = 0x142125240L,
+            ReferenceAddress = 0x142580250L,
             Note = "crash reporter, found from the dump filename literal. blocks the lot: the "
                  + "account-tagged .dmp.txt, the session log copy, the .poecap packet capture, the "
                  + "minidump, the Config.ini upload, and the reporter process it would spawn",
